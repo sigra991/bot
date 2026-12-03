@@ -1,0 +1,15 @@
+[Unit]
+Description=Gold H1+M15 Telegram Signal Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/gold-signal-bot
+ExecStart=/opt/gold-signal-bot/.venv/bin/python /opt/gold-signal-bot/main.py
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

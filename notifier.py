@@ -24,25 +24,25 @@ def format_signal_message(
     balance_usd: float,
     risk_percent: float,
 ) -> str:
-    """Format a zero-math, copy-ready Telegram signal card for MT5 traders."""
-    badge = "🟢 BUY (BELI)" if signal.direction == "BUY" else "🔴 SELL (JUAL)"
-    bar_wib = signal.bar_time.tz_convert(WIB_TZ).strftime("%d %b %Y %H:%M WIB")
+    """Format a zero-math, tap-to-copy Telegram signal card for MT5 traders."""
+    badge = "🟢 BUY" if signal.direction == "BUY" else "🔴 SELL"
+    bar_wib = signal.bar_time.tz_convert(WIB_TZ).strftime("%d %b %Y | %H:%M WIB")
     sl_sign = "-" if signal.direction == "BUY" else "+"
     tp_sign = "+" if signal.direction == "BUY" else "-"
 
     return (
-        f"<b>{badge} — GOLD (XAUUSD / XAUUSDm / GOLD)</b>\n"
-        f"Timeframe: <b>H1 Trend + M15 Entry</b> | <code>{bar_wib}</code>\n\n"
-        f"<b>Entry :</b> <code>{signal.entry:.2f}</code>\n"
-        f"<b>SL    :</b> <code>{signal.sl:.2f}</code> ({sl_sign}${signal.sl_distance:.2f})\n"
-        f"<b>TP 1  :</b> <code>{signal.tp1:.2f}</code> ({tp_sign}${signal.tp1_distance:.2f} | RR 1:1.5)\n"
-        f"<b>TP 2  :</b> <code>{signal.tp2:.2f}</code> ({tp_sign}${signal.tp2_distance:.2f} | RR 1:2.5)\n\n"
-        f"<b>Saran Lot Otomatis</b> <i>(Patokan Modal ${balance_usd:,.0f} | Risk {risk_percent:.1f}%):</i>\n"
-        f"• <b>Akun Standard</b> (<code>XAUUSD</code> / <code>XAUUSDm</code> / <code>XAUUSD.vx</code>): <code>{lot_standard:.2f} lot</code>\n"
-        f"• <b>Akun Cent</b> (<code>XAUUSDc</code> / <code>XAUUSD.vxc</code>): <code>{lot_cent:.2f} lot</code>\n"
-        f"⚠️ <i>Gunakan lot Cent HANYA di akun Cent!</i>\n\n"
-        f"<i>Analisa:</i> {html.escape(signal.reason)}\n"
-        f"<i>Catatan:</i> Selalu pasang SL &amp; perhatikan selisih harga tipis antar broker."
+        f"<b>{badge} — XAUUSD (GOLD)</b>\n"
+        f"<i>MT5: XAUUSD • XAUUSDm • XAUUSD.vx • GOLD</i>\n"
+        f"🕒 {bar_wib}\n\n"
+        f"📍 <b>Entry:</b> <code>{signal.entry:.2f}</code>\n"
+        f"🛑 <b>SL:</b> <code>{signal.sl:.2f}</code>  <i>({sl_sign}${signal.sl_distance:.2f})</i>\n"
+        f"🎯 <b>TP 1:</b> <code>{signal.tp1:.2f}</code>  <i>({tp_sign}${signal.tp1_distance:.2f} • 1:1.5)</i>\n"
+        f"🏆 <b>TP 2:</b> <code>{signal.tp2:.2f}</code>  <i>({tp_sign}${signal.tp2_distance:.2f} • 1:2.5)</i>\n\n"
+        f"💼 <b>Saran Lot</b> <i>(Modal ${balance_usd:,.0f} • Risk {risk_percent:.1f}%)</i>\n"
+        f"• <b>Akun Standard:</b> <code>{lot_standard:.2f}</code> lot <i>(XAUUSD.vx / XAUUSDm)</i>\n"
+        f"• <b>Akun Cent:</b> <code>{lot_cent:.2f}</code> lot <i>(XAUUSD.vxc / XAUUSDc)</i>\n"
+        f"⚠️ <i>Jangan pakai lot Cent di akun Standard.</i>\n\n"
+        f"📊 <i>{html.escape(signal.reason)}</i>"
     )
 
 
@@ -55,17 +55,17 @@ def format_outcome_message(
     time_wib = bar_time.tz_convert(WIB_TZ).strftime("%d %b %Y %H:%M WIB")
     if outcome == "TP1_HIT":
         return (
-            f"🎯 <b>TP 1 HIT ({active.direction} GOLD)</b>\n"
+            f"🎯 <b>TP 1 HIT ({active.direction} XAUUSD / GOLD)</b>\n"
             f"Target TP 1 <code>{active.tp1:.2f}</code> tercapai pada <code>{time_wib}</code>.\n"
             f"<i>Saran: Amankan profit sebagian atau geser SL ke harga Entry (<code>{active.entry:.2f}</code>).</i>"
         )
     if outcome == "TP2_HIT":
         return (
-            f"🏆 <b>TP 2 HIT — FULL TARGET ({active.direction} GOLD)</b>\n"
+            f"🏆 <b>TP 2 HIT — FULL TARGET ({active.direction} XAUUSD / GOLD)</b>\n"
             f"Target TP 2 <code>{active.tp2:.2f}</code> tercapai pada <code>{time_wib}</code>."
         )
     return (
-        f"🛑 <b>SL HIT ({active.direction} GOLD)</b>\n"
+        f"🛑 <b>SL HIT ({active.direction} XAUUSD / GOLD)</b>\n"
         f"Stop Loss <code>{active.sl:.2f}</code> tersentuh pada <code>{time_wib}</code>.\n"
         f"<i>Tetap disiplin risiko, bot menunggu setup valid berikutnya.</i>"
     )

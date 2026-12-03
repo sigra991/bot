@@ -2,12 +2,18 @@
 
 from datetime import datetime, timedelta, timezone
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
 from backtest import run_backtest
-from main import is_forex_market_open_wib, is_within_session, seconds_until_next_m15_close
+from main import (
+    is_forex_market_open_wib,
+    is_within_session,
+    run_check,
+    seconds_until_next_m15_close,
+)
 from news_filter import check_high_impact_usd_news
 from notifier import format_outcome_message, format_signal_message
 from strategy import StrategyConfig, calculate_dual_lots, evaluate_signal
@@ -198,7 +204,38 @@ class TestGoldStrategy(unittest.TestCase):
         self.assertFalse(is_forex_market_open_wib(sun_afternoon))
 
         now_utc = datetime(2026, 12, 4, 12, 7, 20, tzinfo=timezone.utc)
-        self.assertAlmostEqual(seconds_until_next_m15_close(now_utc, buffer_seconds=10), 470.0)
+        self.assertAlmostEqual(seconds_until_next_m15_close(now_utc, buffer_seconds=95), 555.0)
+
+    def test_run_check_retries_when_new_m15_bar_lags(self):
+        h1 = make_trending_candles(240, start_price=2450.0, step=0.8, freq="1h", spread=2.5)
+        m15_old = make_trending_candles(90, start_price=2580.0, step=0.4, freq="15min", spread=1.5)
+        m15_new = make_trending_candles(91, start_price=2580.0, step=0.4, freq="15min", spread=1.5)
+        stale_bar_time = m15_old.iloc[-2]["datetime"]
+
+        with (
+            patch("main.time.sleep") as mock_sleep,
+            patch("main.fetch_candles", side_effect=[m15_old, m15_new, h1]) as mock_fetch,
+        ):
+            new_bar_time, _ = run_check(
+                symbol="XAU/USD",
+                api_key="k",
+                bot_token="t",
+                chat_id="c",
+                cfg=StrategyConfig(),
+                last_bar_time=stale_bar_time,
+                bars_since_last_signal=5,
+                cooldown_bars=2,
+                balance_usd=1000.0,
+                risk_percent=1.0,
+                news_filter_enabled=False,
+                news_pause_minutes=45,
+                track_outcomes=False,
+                dry_run=True,
+            )
+
+        mock_sleep.assert_called_once_with(30)
+        self.assertEqual(mock_fetch.call_count, 3)
+        self.assertGreater(new_bar_time, stale_bar_time)
 
 
 if __name__ == "__main__":

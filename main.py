@@ -121,15 +121,15 @@ def run_check(
     dry_run: bool = False,
 ) -> tuple[Optional[object], int]:
     """Fetch H1/M15 candles, track active signal outcome, and emit new signals."""
-    # Twelve Data can lag 15-40s after :00/:15/:30/:45 before publishing the new bar.
+    # Twelve Data can lag 60-100s after :00/:15/:30/:45 before publishing the new bar.
     for attempt in range(3):
         m15 = fetch_candles(symbol=symbol, interval="15min", api_key=api_key, outputsize=120)
         closed_m15 = m15.iloc[-2]
         bar_time = closed_m15["datetime"]
         if last_bar_time is None or bar_time > last_bar_time or attempt == 2:
             break
-        logger.info("Candle M15 baru belum muncul di Twelve Data, tunggu 20 detik (cek %d/2)...", attempt + 1)
-        time.sleep(20)
+        logger.info("Candle M15 baru belum muncul di Twelve Data, tunggu 30 detik (cek %d/2)...", attempt + 1)
+        time.sleep(30)
 
     if last_bar_time is not None and bar_time <= last_bar_time:
         logger.info("Candle M15 %s sudah dievaluasi sebelumnya.", bar_time)
@@ -380,7 +380,7 @@ def main() -> int:
         if args.once:
             break
 
-        wait_seconds = seconds_until_next_m15_close(datetime.now(timezone.utc), buffer_seconds=35)
+        wait_seconds = seconds_until_next_m15_close(datetime.now(timezone.utc), buffer_seconds=95)
         logger.info("Menunggu %.0f detik hingga penutupan candle M15 berikutnya...", wait_seconds)
         slept = 0.0
         while slept < wait_seconds and not stop_requested:

@@ -1,4 +1,4 @@
-"""Signal outcome tracker (OPEN -> TP1_HIT -> TP2_HIT / SL_HIT) with JSON persistence."""
+"""Signal outcome tracker (OPEN -> TP1_HIT -> TP2_HIT / BE_HIT / SL_HIT)."""
 
 from dataclasses import asdict, dataclass, replace
 import json
@@ -58,6 +58,7 @@ def evaluate_bar_outcome(
     bar_high: float,
     bar_low: float,
     bar_time_iso: str,
+    break_even_on_tp1: bool = True,
 ) -> tuple[Optional[str], Optional[ActiveSignal]]:
     """Evaluate a closed candle against an active signal (conservative SL-first rule)."""
     if bar_time_iso <= active.bar_time_iso:
@@ -73,9 +74,11 @@ def evaluate_bar_outcome(
         tp2_hit = bar_low <= active.tp2
 
     if sl_hit:
-        return "SL_HIT", None
+        is_be = active.status == "TP1_HIT" and abs(active.sl - active.entry) < 1e-6
+        return ("BE_HIT" if is_be else "SL_HIT"), None
     if tp2_hit:
         return "TP2_HIT", None
     if tp1_hit and active.status == "OPEN":
-        return "TP1_HIT", replace(active, status="TP1_HIT")
+        new_sl = active.entry if break_even_on_tp1 else active.sl
+        return "TP1_HIT", replace(active, status="TP1_HIT", sl=new_sl)
     return None, active

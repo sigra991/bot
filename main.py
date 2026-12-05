@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from notifier import (
     TelegramNotifyError,
     detect_chat_targets,
     format_outcome_message,
+    format_pre_alert_message,
     format_signal_message,
     send_telegram_message,
 )
@@ -30,6 +32,7 @@ from tracker import (
 WIB_TZ = timezone(timedelta(hours=7))
 BASE_DIR = Path(__file__).resolve().parent
 ACTIVE_SIGNAL_PATH = BASE_DIR / "active_signal.json"
+DAILY_STATE_PATH = BASE_DIR / "daily_state.json"
 NEWS_CACHE_PATH = BASE_DIR / "news_cache.json"
 
 logging.basicConfig(
@@ -77,7 +80,7 @@ def is_within_session(now_wib: datetime, start_hour: int, end_hour: int) -> bool
     return hour >= start_hour or hour < end_hour
 
 
-def seconds_until_next_m15_close(now_utc: datetime, buffer_seconds: int = 10) -> float:
+def seconds_until_next_m15_close(now_utc: datetime, buffer_seconds: int = 95) -> float:
     """Return seconds to wait until the next 15-minute candle closes + buffer."""
     next_slot_min = ((now_utc.minute // 15) + 1) * 15
     target = now_utc.replace(second=0, microsecond=0) + timedelta(
@@ -104,6 +107,24 @@ def _env_bool(name: str, default: bool) -> bool:
     return val.strip().lower() in ("1", "true", "yes", "on")
 
 
+def get_daily_sl_count(path: Path, day_str: str) -> int:
+    if not path.exists():
+        return 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("date") == day_str:
+            return int(data.get("sl_count", 0))
+    except (ValueError, OSError):
+        pass
+    return 0
+
+
+def increment_daily_sl_count(path: Path, day_str: str) -> int:
+    count = get_daily_sl_count(path, day_str) + 1
+    path.write_text(json.dumps({"date": day_str, "sl_count": count}), encoding="utf-8")
+    return count
+
+
 def run_check(
     symbol: str,
     api_key: str,
@@ -118,9 +139,14 @@ def run_check(
     news_filter_enabled: bool,
     news_pause_minutes: int,
     track_outcomes: bool,
+    break_even_on_tp1: bool = True,
+    max_sl_per_day: int = 2,
+    pre_alert_enabled: bool = True,
+    bars_since_last_pre_alert: int = 99,
+    pre_alert_cooldown_bars: int = 4,
     dry_run: bool = False,
-) -> tuple[Optional[object], int]:
-    """Fetch H1/M15 candles, track active signal outcome, and emit new signals."""
+) -> tuple[Optional[object], int, int]:
+    """Fetch H1/M15 candles, track active signal outcome, and emit pre-alerts or new signals."""
     # Twelve Data can lag 60-100s after :00/:15/:30/:45 before publishing the new bar.
     for attempt in range(3):
         m15 = fetch_candles(symbol=symbol, interval="15min", api_key=api_key, outputsize=120)
@@ -133,11 +159,11 @@ def run_check(
 
     if last_bar_time is not None and bar_time <= last_bar_time:
         logger.info("Candle M15 %s sudah dievaluasi sebelumnya.", bar_time)
-        return last_bar_time, bars_since_last_signal
-
-    h1 = fetch_candles(symbol=symbol, interval="1h", api_key=api_key, outputsize=250)
+        return last_bar_time, bars_since_last_signal, bars_since_last_pre_alert
 
     bars_since_last_signal += 1
+    bars_since_last_pre_alert += 1
+    day_wib = bar_time.tz_convert(WIB_TZ).strftime("%Y-%m-%d")
 
     # 1. Update active signal outcome before looking for a new entry.
     active = load_active_signal(ACTIVE_SIGNAL_PATH) if track_outcomes else None
@@ -147,8 +173,11 @@ def run_check(
             bar_high=float(closed_m15["high"]),
             bar_low=float(closed_m15["low"]),
             bar_time_iso=bar_time.isoformat(),
+            break_even_on_tp1=break_even_on_tp1,
         )
         if outcome is not None:
+            if outcome == "SL_HIT" and not dry_run:
+                increment_daily_sl_count(DAILY_STATE_PATH, day_wib)
             reply_text = format_outcome_message(active=active, outcome=outcome, bar_time=bar_time)
             if dry_run:
                 logger.info("DRY RUN - Outcome reply:\n%s", reply_text)
@@ -165,9 +194,14 @@ def run_check(
 
         if active is not None:
             logger.info("Sinyal %s masih aktif (%s). Menahan sinyal baru.", active.direction, active.status)
-            return bar_time, bars_since_last_signal
+            return bar_time, bars_since_last_signal, bars_since_last_pre_alert
 
-    # 2. Check USD High-Impact economic calendar guard.
+    # 2. Enforce Daily Loss Guard (stop after max_sl_per_day full SL hits in one WIB day).
+    if max_sl_per_day > 0 and get_daily_sl_count(DAILY_STATE_PATH, day_wib) >= max_sl_per_day:
+        logger.info("Daily Loss Guard aktif (%d SL hari ini). Berhenti mencari sinyal hingga besok.", max_sl_per_day)
+        return bar_time, bars_since_last_signal, bars_since_last_pre_alert
+
+    # 3. Check USD High-Impact economic calendar guard.
     if news_filter_enabled:
         events = load_or_refresh_calendar(NEWS_CACHE_PATH)
         blocked, event_title = check_high_impact_usd_news(
@@ -177,14 +211,40 @@ def run_check(
         )
         if blocked:
             logger.info("Sinyal ditahan oleh News Filter: dekat rilis '%s'.", event_title)
-            return bar_time, bars_since_last_signal
+            return bar_time, bars_since_last_signal, bars_since_last_pre_alert
 
-    # 3. Evaluate H1 + M15 confluence.
+    # 4. Evaluate H1 + M15 confluence.
+    h1 = fetch_candles(symbol=symbol, interval="1h", api_key=api_key, outputsize=250)
     result = evaluate_signal(h1=h1, m15=m15, symbol=symbol, config=cfg)
     logger.info("Candle M15 %s | %s", bar_time, result.reason)
 
     if result.signal is None:
-        return bar_time, bars_since_last_signal
+        if (
+            pre_alert_enabled
+            and result.pre_alert is not None
+            and bars_since_last_pre_alert > pre_alert_cooldown_bars
+            and bars_since_last_signal > cooldown_bars
+        ):
+            lot_std, lot_cent = calculate_dual_lots(
+                balance_usd=balance_usd,
+                risk_percent=risk_percent,
+                sl_distance=result.pre_alert.est_sl_distance,
+            )
+            pre_msg = format_pre_alert_message(
+                pre_alert=result.pre_alert,
+                lot_standard=lot_std,
+                lot_cent=lot_cent,
+                balance_usd=balance_usd,
+                risk_percent=risk_percent,
+            )
+            if dry_run:
+                logger.info("DRY RUN - Pre-alert:\n%s", pre_msg)
+            else:
+                send_telegram_message(bot_token=bot_token, chat_id=chat_id, text=pre_msg)
+                logger.info("Pre-alert SIAP-SIAP %s dikirim ke Telegram.", result.pre_alert.direction)
+            return bar_time, bars_since_last_signal, 0
+
+        return bar_time, bars_since_last_signal, bars_since_last_pre_alert
 
     if bars_since_last_signal <= cooldown_bars:
         logger.info(
@@ -193,7 +253,7 @@ def run_check(
             bars_since_last_signal,
             cooldown_bars,
         )
-        return bar_time, bars_since_last_signal
+        return bar_time, bars_since_last_signal, bars_since_last_pre_alert
 
     lot_std, lot_cent = calculate_dual_lots(
         balance_usd=balance_usd,
@@ -214,17 +274,16 @@ def run_check(
         if track_outcomes:
             save_active_signal(ACTIVE_SIGNAL_PATH, signal_to_active(result.signal, message_id=msg_id))
         logger.info(
-            "Sinyal %s terkirim (Entry=%.2f, SL=%.2f, TP1=%.2f, TP2=%.2f, LotStd=%.2f, LotCent=%.2f).",
+            "Sinyal %s terkirim (Entry=%.2f, Maks=%.2f, SL=%.2f, TP1=%.2f, TP2=%.2f).",
             result.signal.direction,
             result.signal.entry,
+            result.signal.max_entry_price,
             result.signal.sl,
             result.signal.tp1,
             result.signal.tp2,
-            lot_std,
-            lot_cent,
         )
 
-    return bar_time, 0
+    return bar_time, 0, 0
 
 
 def run_test_mode(symbol: str, api_key: str, bot_token: str, chat_id: str) -> int:
@@ -301,7 +360,7 @@ def main() -> int:
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     symbol = os.getenv("SYMBOL", "XAU/USD").strip()
-    session_start = int(os.getenv("SESSION_START_WIB", "13"))
+    session_start = int(os.getenv("SESSION_START_WIB", "14"))
     session_end = int(os.getenv("SESSION_END_WIB", "23"))
     cooldown_bars = int(os.getenv("COOLDOWN_BARS_M15", "2"))
     balance_usd = float(os.getenv("ACCOUNT_BALANCE_USD", "1000"))
@@ -309,6 +368,10 @@ def main() -> int:
     news_filter_enabled = _env_bool("NEWS_FILTER_ENABLED", True)
     news_pause_minutes = int(os.getenv("NEWS_PAUSE_MINUTES", "45"))
     track_outcomes = _env_bool("TRACK_OUTCOMES", True)
+    break_even_on_tp1 = _env_bool("TRACK_BREAK_EVEN_ON_TP1", True)
+    max_sl_per_day = int(os.getenv("MAX_SL_PER_DAY", "2"))
+    pre_alert_enabled = _env_bool("PRE_ALERT_ENABLED", True)
+    pre_alert_cooldown_bars = int(os.getenv("PRE_ALERT_COOLDOWN_BARS", "4"))
     cfg = build_strategy_config()
 
     if args.detect_chat_id:
@@ -330,14 +393,16 @@ def main() -> int:
 
     last_bar_time = None
     bars_since_last_signal = cooldown_bars + 1
+    bars_since_last_pre_alert = pre_alert_cooldown_bars + 1
 
     logger.info(
-        "Bot aktif | Symbol=%s | Sesi=%02d:00-%02d:00 WIB | NewsFilter=%s | Tracker=%s",
+        "Bot aktif | Symbol=%s | Sesi=%02d:00-%02d:00 WIB | PreAlert=%s | BE=%s | MaxSL/Day=%d",
         symbol,
         session_start,
         session_end,
-        news_filter_enabled,
-        track_outcomes,
+        pre_alert_enabled,
+        break_even_on_tp1,
+        max_sl_per_day,
     )
 
     while not stop_requested:
@@ -349,7 +414,7 @@ def main() -> int:
 
         if args.ignore_session or (market_open and in_session):
             try:
-                last_bar_time, bars_since_last_signal = run_check(
+                last_bar_time, bars_since_last_signal, bars_since_last_pre_alert = run_check(
                     symbol=symbol,
                     api_key=api_key,
                     bot_token=bot_token,
@@ -363,6 +428,11 @@ def main() -> int:
                     news_filter_enabled=news_filter_enabled,
                     news_pause_minutes=news_pause_minutes,
                     track_outcomes=track_outcomes,
+                    break_even_on_tp1=break_even_on_tp1,
+                    max_sl_per_day=max_sl_per_day,
+                    pre_alert_enabled=pre_alert_enabled,
+                    bars_since_last_pre_alert=bars_since_last_pre_alert,
+                    pre_alert_cooldown_bars=pre_alert_cooldown_bars,
                     dry_run=args.dry_run,
                 )
             except (MarketDataError, TelegramNotifyError) as exc:

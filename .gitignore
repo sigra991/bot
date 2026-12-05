@@ -1,6 +1,8 @@
 .env
 .venv/
+venv/
 __pycache__/
 *.pyc
 active_signal.json
+daily_state.json
 news_cache.json
